@@ -20,7 +20,8 @@ juce_add_plugin (VocalDenoiser
 target_sources (VocalDenoiser PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
-    Source/Parameters.cpp)
+    Source/Parameters.cpp
+    Source/StateCodec.cpp)
 
 target_compile_definitions (VocalDenoiser PUBLIC
     JUCE_WEB_BROWSER=0
@@ -36,3 +37,15 @@ target_link_libraries (VocalDenoiser
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
+
+# Plugin-level tests (state save / restore, threading). Linked against the plugin's shared code.
+if (VD_BUILD_TOOLS)
+    add_executable (vd_plugin_tests ${CMAKE_SOURCE_DIR}/tests/test_plugin.cpp)
+    target_include_directories (vd_plugin_tests PRIVATE
+        Source
+        $<TARGET_PROPERTY:VocalDenoiser,INCLUDE_DIRECTORIES>)
+    target_compile_definitions (vd_plugin_tests PRIVATE
+        $<TARGET_PROPERTY:VocalDenoiser,COMPILE_DEFINITIONS>)
+    target_link_libraries (vd_plugin_tests PRIVATE VocalDenoiser vd_dsp)
+    add_test (NAME plugin COMMAND vd_plugin_tests)
+endif()

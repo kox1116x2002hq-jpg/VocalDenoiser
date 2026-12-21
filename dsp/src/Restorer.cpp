@@ -16,7 +16,7 @@ constexpr int kResidualHistory = 512;
 
 void Restorer::prepare (double sampleRate, int numChannels)
 {
-    sr = sampleRate;
+    sr = safeSampleRate (sampleRate);
     nch = std::min (numChannels, kMaxChannels);
     P = sr > 64000.0 ? 32 : 24;
     C = std::max (kArWindow, 4 * P);

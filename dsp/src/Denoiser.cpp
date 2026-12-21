@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Proprietary
 #include "vd/Modules.h"
+#include "vd/Finite.h"
 
 #include <algorithm>
 #include <cmath>
+#include <thread>
 
 namespace vd {
 
@@ -20,7 +22,7 @@ int frameSizeFor (double sr, LatencyMode m)
 
 void Denoiser::prepare (double sampleRate, int numChannels, LatencyMode mode)
 {
-    sr = sampleRate;
+    sr = safeSampleRate (sampleRate);
     nch = std::min (numChannels, kMaxChannels);
     currentMode = mode;
     N = frameSizeFor (sr, mode);
@@ -48,8 +50,22 @@ void Denoiser::prepare (double sampleRate, int numChannels, LatencyMode mode)
     if ((int) learned.size() != K)
     {
         learned.assign ((size_t) K, 0.0);
-        learnedFrames = 0;
+        learnedFrames.store (0, std::memory_order_release);
     }
+    // prepare() runs with processing stopped, but a reader may still be in a snapshot.
+    {
+        int expected = 0;
+        while (! pubLock.compare_exchange_weak (expected, 1, std::memory_order_acquire))
+        {
+            expected = 0;
+            std::this_thread::yield();
+        }
+        published = learned;
+        publishedMode = currentMode;
+        publishedFrames = learnedFrames.load (std::memory_order_relaxed);
+        pubLock.store (0, std::memory_order_release);
+    }
+    publishPending.store (false, std::memory_order_relaxed);
     learnedAcc.assign ((size_t) K, 0.0);
     minWin = std::max (8, (int) std::lround (1.0 * sr / H));   // ~1 s minimum-tracking window
     reset();
@@ -77,11 +93,56 @@ void Denoiser::reset()
 
 void Denoiser::setLearnedProfile (const std::vector<double>& profile, int frames)
 {
-    if ((int) profile.size() == K)
+    if ((int) profile.size() != K)
+        return;
+    for (double v : profile)
+        if (! isFiniteBits (v) || v < 0.0)
+            return;
+    learned = profile;
+    learnedFrames.store (std::max (0, frames), std::memory_order_release);
+    publishPending.store (true, std::memory_order_relaxed);
+    tryPublish();
+}
+
+void Denoiser::tryPublish() noexcept
+{
+    // Audio thread: never waits. If a reader is copying, try again on the next frame.
+    if (! publishPending.load (std::memory_order_relaxed))
+        return;
+    int expected = 0;
+    if (! pubLock.compare_exchange_strong (expected, 1, std::memory_order_acquire))
+        return;
+    if (published.size() == learned.size())   // sized in prepare(): no allocation here
     {
-        learned = profile;
-        learnedFrames = frames;
+        std::copy (learned.begin(), learned.end(), published.begin());
+        publishedMode = currentMode;
+        publishedFrames = learnedFrames.load (std::memory_order_relaxed);
     }
+    pubLock.store (0, std::memory_order_release);
+    publishPending.store (false, std::memory_order_relaxed);
+}
+
+bool Denoiser::snapshotLearnedProfile (std::vector<double>& out, LatencyMode& modeOut) const
+{
+    // Reserve outside the lock so the audio thread is never kept waiting by an allocation.
+    out.reserve (published.capacity());
+    int expected = 0;
+    while (! pubLock.compare_exchange_weak (expected, 2, std::memory_order_acquire))
+    {
+        expected = 0;
+        std::this_thread::yield();
+    }
+    const bool has = publishedFrames > 0;
+    if (has)
+    {
+        out.resize (published.size());   // capacity reserved above unless prepare() raced us
+        std::copy (published.begin(), published.end(), out.begin());
+        modeOut = publishedMode;
+    }
+    pubLock.store (0, std::memory_order_release);
+    if (! has)
+        out.clear();
+    return has;
 }
 
 void Denoiser::copyNoiseEstimate (std::vector<double>& out) const
@@ -133,11 +194,13 @@ void Denoiser::processFrame (int numCh, const Params& p) noexcept
     {
         for (int k = 0; k < K; ++k)
             learned[(size_t) k] = learnedAcc[(size_t) k] / accFrames;
-        learnedFrames = accFrames;
+        learnedFrames.store (accFrames, std::memory_order_release);
+        publishPending.store (true, std::memory_order_relaxed);
     }
     wasLearning = p.learn;
+    tryPublish();
 
-    const bool useLearned = p.noiseEstimation == NoiseEstimation::learned && learnedFrames > 0;
+    const bool useLearned = p.noiseEstimation == NoiseEstimation::learned && learnedFrames.load (std::memory_order_relaxed) > 0;
     const double hopSec = (double) H / sr;
     const double atk = 1.0 - std::exp (-hopSec / (std::max (1.0f, p.attackMs) * 1e-3));
     const double rel = 1.0 - std::exp (-hopSec / (std::max (5.0f, p.releaseMs) * 1e-3));

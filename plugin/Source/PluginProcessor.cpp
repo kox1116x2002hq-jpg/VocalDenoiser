@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Proprietary
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "StateCodec.h"
 
 VocalDenoiserProcessor::VocalDenoiserProcessor()
     : AudioProcessor (BusesProperties()
@@ -116,19 +117,16 @@ juce::AudioProcessorEditor* VocalDenoiserProcessor::createEditor()
 void VocalDenoiserProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto st = apvts.copyState();
-    st.setProperty ("learn", false, nullptr);   // never restore a project in "learning" state
+    // Never restore a project in the "learning" state: write the parameter child itself.
+    vdplug::setParamValue (st, "learn", 0.0f);
     st.removeChild (st.getChildWithName ("NoiseProfile"), nullptr);
 
-    if (engine.denoiser().hasLearnedProfile())
-    {
-        const auto& prof = engine.denoiser().learnedProfile();
-        juce::MemoryBlock mb (prof.data(), prof.size() * sizeof (double));
-        juce::ValueTree np ("NoiseProfile");
-        np.setProperty ("mode", (int) engine.denoiser().mode(), nullptr);
-        np.setProperty ("bins", (int) prof.size(), nullptr);
-        np.setProperty ("data", mb.toBase64Encoding(), nullptr);
-        st.appendChild (np, nullptr);
-    }
+    // The audio thread may commit a new profile at any time: take the published copy,
+    // never the live buffer.
+    std::vector<double> prof;
+    vd::LatencyMode mode {};
+    if (engine.denoiser().snapshotLearnedProfile (prof, mode) && ! prof.empty())
+        st.appendChild (vdplug::encodeNoiseProfile (prof, (int) mode), nullptr);
 
     if (auto xml = st.createXml())
         copyXmlToBinary (*xml, destData);
@@ -144,17 +142,18 @@ void VocalDenoiserProcessor::setStateInformation (const void* data, int sizeInBy
     const auto np = st.getChildWithName ("NoiseProfile");
     if (np.isValid())
     {
-        juce::MemoryBlock mb;
-        if (mb.fromBase64Encoding (np["data"].toString()))
+        std::vector<double> prof;
+        int mode = -1;
+        if (vdplug::decodeNoiseProfile (np, prof, mode))   // corrupt or mismatched data is ignored
         {
-            std::vector<double> prof (mb.getSize() / sizeof (double));
-            std::memcpy (prof.data(), mb.getData(), prof.size() * sizeof (double));
             const juce::ScopedLock sl (profileLock);
             pendingProfile = std::move (prof);
-            pendingProfileMode = (int) np["mode"];
+            pendingProfileMode = mode;
         }
         st.removeChild (np, nullptr);
     }
+    // Projects saved by v0.1 can hold learn = on; never start learning on load.
+    vdplug::setParamValue (st, "learn", 0.0f);
     apvts.replaceState (st);
 
     // Apply the restored profile right away if the engine is already running.

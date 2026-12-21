@@ -25,7 +25,8 @@ public:
     // Processes in place. Any block size (including 0) is accepted.
     void process (float* const* channels, int numChannels, int numSamples) noexcept;
 
-    // Latency of the processing that is enabled right now.
+    // Latency of the processing that is running right now. After a stage is switched on or
+    // off this follows latencyFor(params()) once the short switch fade has passed.
     int latencySamples() const noexcept;
     // Latency that the given parameter set would produce.
     int latencyFor (const Params& p) const noexcept;
@@ -38,6 +39,8 @@ public:
 
 private:
     void processChunk (float* const* ch, int numCh, int n) noexcept;
+    void applyStageSwitch() noexcept;
+    void recoverFromNonFinite() noexcept;
 
     Params prm;
     double sr = 48000.0;
@@ -49,6 +52,13 @@ private:
     Denoiser dn;
 
     bool restorerActive = false, denoiseActive = false;
+
+    // Switching a latency-bearing stage on or off (see processChunk): fade out, switch while
+    // muted until the new path is filled, fade in.
+    enum class SwitchPhase { idle, fadeOut, mute, fadeIn };
+    SwitchPhase phase = SwitchPhase::idle;
+    double switchGain = 1.0, fadeStep = 1.0;
+    int muteLeft = 0;
 
     // Dry path delay (aligned with the wet path for mix and delta).
     std::vector<std::vector<float>> dryLine;

@@ -8,7 +8,7 @@ namespace vd {
 
 void LowBand::prepare (double sampleRate, int numChannels)
 {
-    sr = sampleRate;
+    sr = safeSampleRate (sampleRate);
     nch = std::min (numChannels, kMaxChannels);
     cachedLowCutHz = cachedXoverHz = -1.0f;
     cachedSlope = -1;
@@ -82,19 +82,29 @@ void LowBand::process (float* const* ch, int numCh, int n, const Params& p) noex
             for (auto& b : st) b.sanitize();
         }
 
-    if (p.plosiveAmountDb <= 0.01f)
+    const bool plosiveOn = p.plosiveAmountDb > 0.01f;
+    if (! plosiveOn && gainSm >= 1.0 - 1e-6)
     {
-        gainSm = 1.0;
+        // Fully released: clear the low-pass and envelope so a later re-enable starts clean.
+        if (env != 0.0 || gainSm != 1.0)
+        {
+            for (auto& c : lp) for (auto& b : c) b.reset();
+            env = 0.0;
+            gainSm = 1.0;
+        }
         lastGrDb = 0.0f;
         return;
     }
+    // Amount just turned to 0 while reducing: keep running with a target gain of 1 so the
+    // gain glides back at the Release rate instead of jumping, then the branch above resets.
 
     // Envelope of the low band (linked across channels: the loudest channel drives the gain).
     const double atk = std::exp (-1.0 / (std::max (0.05, (double) p.plosiveAttackMs) * 1e-3 * sr));
     const double rel = std::exp (-1.0 / (std::max (1.0, (double) p.plosiveReleaseMs) * 1e-3 * sr));
     const double thrLin = std::pow (10.0, p.plosiveThresholdDb / 20.0);
-    const double maxGr = p.plosiveAmountDb;
-    const double gSmooth = std::exp (-1.0 / (0.0005 * sr)); // 0.5 ms de-zipper on the gain
+    const double maxGr = plosiveOn ? (double) p.plosiveAmountDb : 0.0;
+    // 0.5 ms de-zipper on the gain; after Amount went to 0 the gain returns at the Release rate.
+    const double gSmooth = plosiveOn ? std::exp (-1.0 / (0.0005 * sr)) : rel;
     float maxGrSeen = 0.0f;
 
     for (int i = 0; i < n; ++i)
@@ -113,7 +123,7 @@ void LowBand::process (float* const* ch, int numCh, int n, const Params& p) noex
         env = peak > env ? atk * env + (1.0 - atk) * peak : rel * env + (1.0 - rel) * peak;
 
         double grDb = 0.0;
-        if (env > thrLin)
+        if (plosiveOn && env > thrLin)
             grDb = std::min (maxGr, 20.0 * std::log10 (env / thrLin));
         const double g = std::pow (10.0, -grDb / 20.0);
         gainSm = gSmooth * gainSm + (1.0 - gSmooth) * g;
@@ -127,6 +137,12 @@ void LowBand::process (float* const* ch, int numCh, int n, const Params& p) noex
 
     for (auto& c : lp) for (auto& b : c) b.sanitize();
     lastGrDb = maxGrSeen;
+    if (! plosiveOn && gainSm >= 1.0 - 1e-6)
+    {
+        for (auto& c : lp) for (auto& b : c) b.reset();
+        env = 0.0;
+        gainSm = 1.0;
+    }
 }
 
 } // namespace vd

@@ -8,11 +8,12 @@ namespace vd {
 
 void FeedbackSuppressor::prepare (double sampleRate, int numChannels)
 {
-    sr = sampleRate;
+    // Guard against a missing or bogus sample rate (the size loops below would not end).
+    sr = safeSampleRate (sampleRate);
     nch = std::min (numChannels, kMaxChannels);
     fftSize = 4096;
     while (fftSize * 48000.0 / sr > 4096 * 1.5 && fftSize > 1024) fftSize >>= 1;   // keep ~12 Hz bins
-    while (fftSize * 48000.0 / sr < 4096 / 1.5) fftSize <<= 1;
+    while (fftSize * 48000.0 / sr < 4096 / 1.5 && fftSize < (1 << 16)) fftSize <<= 1;
     hop = fftSize / 4;
     fft.prepare (fftSize);
     ring.assign ((size_t) fftSize, 0.0f);
