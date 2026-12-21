@@ -38,22 +38,28 @@ jobs:
       - name: DSP unit tests
         run: ctest --test-dir build -C Release --output-on-failure
 
-      - name: pluginval
-        shell: bash
-        run: |
-          if [ "${{ runner.os }}" = "macOS" ]; then
-            curl -sSL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
-            unzip -q pv.zip
-            PV=./pluginval.app/Contents/MacOS/pluginval
-          else
-            curl -sSL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip
-            unzip -q pv.zip
-            PV=./pluginval.exe
-          fi
-          VST3=$(find build -name "*.vst3" -maxdepth 6 -type d | head -1)
-          "$PV" --strictness-level 8 --skip-gui-tests --validate-in-process --validate "$VST3"
-
       - uses: actions/upload-artifact@v4
         with:
           name: VocalDenoiser-VST3-${{ matrix.name }}
           path: build/plugin/VocalDenoiser_artefacts/Release/VST3/
+          if-no-files-found: error
+
+      - name: pluginval (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          curl -fsSL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          unzip -q pv.zip
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 8 --skip-gui-tests --validate-in-process \
+            --validate "build/plugin/VocalDenoiser_artefacts/Release/VST3/Vocal Denoiser.vst3"
+
+      - name: pluginval (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip -OutFile pv.zip
+          Expand-Archive -Path pv.zip -DestinationPath pv -Force
+          $pv = Get-ChildItem -Path pv -Recurse -Filter pluginval.exe | Select-Object -First 1
+          & $pv.FullName --strictness-level 8 --skip-gui-tests --validate-in-process `
+            --validate "build\plugin\VocalDenoiser_artefacts\Release\VST3\Vocal Denoiser.vst3"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
