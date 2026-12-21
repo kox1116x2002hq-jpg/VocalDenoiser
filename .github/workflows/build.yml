@@ -1,0 +1,59 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  JUCE_TAG: 8.0.12
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            name: macOS
+            extra: -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          - os: windows-2022
+            name: Windows
+            extra: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch JUCE
+        shell: bash
+        run: git clone --depth 1 --branch ${{ env.JUCE_TAG }} https://github.com/juce-framework/JUCE.git external/JUCE
+
+      - name: Configure
+        shell: bash
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.extra }}
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: DSP unit tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: pluginval
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            curl -sSL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+            unzip -q pv.zip
+            PV=./pluginval.app/Contents/MacOS/pluginval
+          else
+            curl -sSL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip
+            unzip -q pv.zip
+            PV=./pluginval.exe
+          fi
+          VST3=$(find build -name "*.vst3" -maxdepth 6 -type d | head -1)
+          "$PV" --strictness-level 8 --skip-gui-tests --validate-in-process --validate "$VST3"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VocalDenoiser-VST3-${{ matrix.name }}
+          path: build/plugin/VocalDenoiser_artefacts/Release/VST3/

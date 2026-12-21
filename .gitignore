@@ -1,0 +1,4 @@
+build*/
+external/
+__pycache__/
+*.wav
