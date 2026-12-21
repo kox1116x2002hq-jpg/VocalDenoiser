@@ -14,8 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-            name: macOS
+          - os: macos-latest
+            name: macOS-Universal
             extra: -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
           - os: windows-2022
             name: Windows
@@ -37,6 +37,17 @@ jobs:
 
       - name: DSP unit tests
         run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Universal check and ad-hoc codesign (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          BUNDLE="build/plugin/VocalDenoiser_artefacts/Release/VST3/Vocal Denoiser.vst3"
+          BIN="$BUNDLE/Contents/MacOS/Vocal Denoiser"
+          lipo -info "$BIN"
+          lipo "$BIN" -verify_arch arm64 x86_64
+          codesign --force --deep --sign - "$BUNDLE"
+          codesign --verify --deep --strict --verbose=2 "$BUNDLE"
 
       - uses: actions/upload-artifact@v4
         with:
